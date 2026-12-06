@@ -103,7 +103,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         NSApp.setActivationPolicy(.regular)
         window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        // A demo run is for screenshots: it opens its window behind whatever you are doing.
+        if !engine.demo { NSApp.activate(ignoringOtherApps: true) }
     }
 
     func windowWillClose(_ notification: Notification) { NSApp.setActivationPolicy(.accessory) }   // keep watching from the menu bar

@@ -18,7 +18,7 @@ how many FCC complaints already name that number, then either files a complaint 
 
 ## Install
 
-1. Download `Spamurai-2.2.1.dmg` from the [Releases page](https://github.com/rkoh46/spamurai/releases).
+1. Download `Spamurai-2.2.2.dmg` from the [Releases page](https://github.com/rkoh46/spamurai/releases).
 2. Open it and drag Spamurai to Applications.
 3. Open Spamurai. It is not signed with a paid Apple developer certificate, so the first time macOS
    says it cannot verify the app: open System Settings, Privacy & Security, scroll down and press
@@ -74,7 +74,7 @@ With Xcode installed:
     ./build.sh
     open ~/Applications/Spamurai.app
 
-`./release.sh 2.2.1` makes the DMG in `dist/`.
+`./release.sh 2.2.2` makes the DMG in `dist/`.
 
 ## How it decides
 
@@ -135,15 +135,22 @@ Mac when you chose iMessage (the questions go to your own address through Apple)
 - `Sources/Filer.swift`: the FCC form in a web view
 - `Sources/Notifier.swift`: iMessage to yourself (replies are read from the Mac's Messages history) and Mac notifications
 - `Sources/Views.swift`, `App.swift`, `Settings.swift`: the window, menu bar item and settings
+- `Sources/Glass.swift`: the glass controls and their springs
 
 `SPAMURAI_DEMO=<folder>` runs the app on the `config.json` and `state.db` in that folder without
-watching anything. `SPAMURAI_FILL_TEST=1` fills the real FCC form for a made-up call, does not send it,
+watching anything, and opens its window behind the app you are using. `SPAMURAI_FILL_TEST=1` fills the real FCC form for a made-up call, does not send it,
 prints the result and quits.
 
 ## Uninstall
 
     ./uninstall.sh          # keeps your settings and history
     ./uninstall.sh --all    # removes those too
+
+## Credits
+
+The glass controls and their spring motion follow the design of
+[bilalgursen/liquid-glass](https://github.com/bilalgursen/liquid-glass) (MIT), rebuilt natively in
+SwiftUI with the system's Liquid Glass; none of its code is included.
 
 ## License
 

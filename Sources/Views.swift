@@ -120,6 +120,28 @@ struct CallsView: View {
     @EnvironmentObject var settings: Settings
     var openSetup: () -> Void
     @State private var askIgnore: Call?
+    /// Calls just filed from this window: their row stays a moment showing "Filed" before it leaves.
+    @State private var justFiled: [String: Call] = [:]
+
+    /// What changes when a notice comes or goes, so it rises or fades on a spring.
+    private var noticeKey: String { "\(engine.access)|\(settings.ready)|\(engine.lastProblem)" }
+
+    /// The callers waiting for an answer, oldest first, with the ones just filed still in their places.
+    private var needsAnswer: [Call] {
+        let waiting = Set(engine.waiting.map(\.uid))
+        return (engine.waiting + justFiled.values.filter { !waiting.contains($0.uid) }).sorted { $0.ts < $1.ts }
+    }
+
+    private func file(_ c: Call) {
+        justFiled[c.uid] = c   // held from the start, so the row never blinks out between the filing and "Filed"
+        Task {
+            await engine.answer("1", uid: c.uid)
+            if engine.recent.first(where: { $0.uid == c.uid })?.status == "filed" {
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+            }
+            justFiled[c.uid] = nil
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -136,12 +158,15 @@ struct CallsView: View {
                 }
                 stats.padding(.top, 20)
                 chart.padding(.top, 12)
-                if !engine.waiting.isEmpty {
+                if !needsAnswer.isEmpty {
                     header("Needs your answer")
-                    Card { ForEach(Array(engine.waiting.enumerated()), id: \.element.id) { i, c in
-                        if i > 0 { Divider().padding(.leading, 58) }
-                        waitingRow(c)
+                    Card { ForEach(Array(needsAnswer.enumerated()), id: \.element.id) { i, c in
+                        VStack(spacing: 0) {
+                            if i > 0 { Divider().padding(.leading, 58) }
+                            waitingRow(c)
+                        }.transition(.glassPart)
                     } }
+                    .transition(.glassPart)
                 }
                 header("Recent calls and texts")
                 if engine.recent.isEmpty {
@@ -176,6 +201,8 @@ struct CallsView: View {
             .padding(.horizontal, 24).padding(.bottom, 32)
             .frame(maxWidth: 900, alignment: .leading)
             .frame(maxWidth: .infinity)
+            .animation(LiquidGlass.rise, value: noticeKey)
+            .animation(LiquidGlass.travel, value: needsAnswer.map(\.id))
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .tint(brand)
@@ -193,15 +220,19 @@ struct CallsView: View {
     }
 
     private func notice(_ symbol: String, _ color: Color, _ title: String, _ detail: String, _ button: String, _ action: @escaping () -> Void) -> some View {
-        Card { HStack(spacing: 12) {
+        HStack(spacing: 12) {
             IconTile(symbol: symbol, color: color, size: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).fontWeight(.medium)
                 Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
-            Button(button, action: action)
-        }.padding(.horizontal, 14).padding(.vertical, 12) }.padding(.top, 16)
+            Button(button, action: action).buttonStyle(.glassCapsule(color, prominent: true))
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .glass(RoundedRectangle(cornerRadius: 12, style: .continuous), tint: color.opacity(0.10))
+        .padding(.top, 16)
+        .transition(.glassRise)
     }
 
     private var stats: some View {
@@ -217,7 +248,8 @@ struct CallsView: View {
         Card { VStack(alignment: .leading, spacing: 10) {
             IconTile(symbol: symbol, color: color, size: 30)
             VStack(alignment: .leading, spacing: 0) {
-                Text("\(n)").font(.system(size: 30, weight: .bold, design: .rounded)).monospacedDigit().contentTransition(.numericText())
+                Text("\(n)").font(.system(size: 30, weight: .bold, design: .rounded)).monospacedDigit()
+                    .contentTransition(.numericText()).animation(LiquidGlass.travel, value: n)
                 Text(label).font(.callout.weight(.medium))
                 Text(sub).font(.caption).foregroundStyle(.secondary)
             }
@@ -300,6 +332,8 @@ struct CallsView: View {
 
     private func waitingRow(_ c: Call) -> some View {
         let busy = engine.filing.contains(c.uid), likely = engine.likely(c)
+        let done = !busy && justFiled[c.uid] != nil && !engine.waiting.contains { $0.uid == c.uid }
+        let state: ActionState = done ? .done : busy ? .doing : .idle
         let note = c.status == "link" ? "The last try failed" : c.status == "scheduled" ? "Files by itself at \(clock(Double(c.ref ?? "") ?? 0))" : (heard(c).prefix(1).uppercased() + heard(c).dropFirst())
         return HStack(spacing: 12) {
             IconTile(symbol: likely ? "exclamationmark.triangle.fill" : "questionmark", color: likely ? .orange : .blue, size: 32)
@@ -310,11 +344,20 @@ struct CallsView: View {
             }
             Spacer(minLength: 8)
             onFile(c)
-            if busy { ProgressView().controlSize(.small) }
-            Button("Ignore", role: .destructive) { askIgnore = c }.tint(.red).disabled(busy)
-            Button(busy ? "Filing" : c.status == "scheduled" ? "File Now" : "File Complaint") { Task { await engine.answer("1", uid: c.uid) } }
-                .buttonStyle(.borderedProminent).disabled(busy || !settings.ready)
-        }.padding(.horizontal, 14).padding(.vertical, 10)
+            if state == .idle {
+                Button("Ignore", role: .destructive) { askIgnore = c }.buttonStyle(.glassCapsule)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
+            // Stays at full strength while filing and once filed (it reads as a state, not as a dimmed button).
+            Button { if state == .idle { file(c) } } label: {
+                ActionLabel(state: state, idle: c.status == "scheduled" ? "File Now" : "File Complaint", doing: "Filing…", done: "Filed")
+            }
+            .buttonStyle(.glassCapsule(done ? .green : brand, prominent: true))
+            .allowsHitTesting(state == .idle)
+            .disabled(state == .idle && !settings.ready)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .animation(LiquidGlass.press, value: state)
     }
 }
 
@@ -340,16 +383,19 @@ struct IgnoredView: View {
                     }.padding(20).frame(maxWidth: .infinity, alignment: .leading) }
                 } else {
                     Card { ForEach(Array(engine.ignored.enumerated()), id: \.element) { i, n in
-                        if i > 0 { Divider().padding(.leading, 50) }
-                        HStack(spacing: 12) {
-                            Image(systemName: "hand.raised.circle.fill").font(.title2).foregroundStyle(.red)
-                            Text(dashed(n)).font(numberFont).monospacedDigit().textSelection(.enabled)
-                            Spacer()
-                            Button("Stop Ignoring") { engine.stopIgnoring(n) }
-                        }.padding(.horizontal, 14).padding(.vertical, 8)
+                        VStack(spacing: 0) {
+                            if i > 0 { Divider().padding(.leading, 50) }
+                            HStack(spacing: 12) {
+                                Image(systemName: "hand.raised.circle.fill").font(.title2).foregroundStyle(.red)
+                                Text(dashed(n)).font(numberFont).monospacedDigit().textSelection(.enabled)
+                                Spacer()
+                                Button("Stop Ignoring") { engine.stopIgnoring(n) }.buttonStyle(.glassCapsule)
+                            }.padding(.horizontal, 14).padding(.vertical, 8)
+                        }.transition(.glassPart)
                     } }
                 }
             }
+            .animation(LiquidGlass.travel, value: engine.ignored)
             .padding(24).frame(maxWidth: 600, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Color(nsColor: .windowBackgroundColor))
@@ -363,6 +409,7 @@ struct SetupView: View {
     @EnvironmentObject var engine: Engine
     @EnvironmentObject var settings: Settings
     @State private var testResult = ""
+    @State private var testState: ActionState = .idle
     @State private var hasThread = false
     @State private var atLogin = SMAppService.mainApp.status == .enabled
 
@@ -453,6 +500,7 @@ struct SetupView: View {
                         Text("1 hour").tag(60)
                         Text("4 hours").tag(240)
                     }
+                    .transition(.glassPart)
                 }
             } header: { head("Filing", "checkmark.seal.fill", .green) } footer: {
                 Text("Likely means \(settings.likelyReports) or more FCC complaints on file for the number, or a spam label from your carrier. While Spamurai waits, you are told and can stop the filing by ignoring the number. A call you talked on is always asked about. Texts are filed with the same answers, as a text message, with what the message said. Sign-in codes and anyone you have written to are left alone.")
@@ -470,21 +518,37 @@ struct SetupView: View {
                               text: Binding(get: { settings.imessageTo.isEmpty ? dashed(settings.me["phone"]) : settings.imessageTo },
                                             set: { settings.imessageTo = $0; settings.save(); hasThread = engine.notifier.selfThread() != nil }),
                               prompt: Text("Enter your number or Apple Account email"))
+                        .transition(.glassPart)
                     if !hasThread {
                         LabeledContent {
-                            Button("Open Messages") { engine.notifier.openSelfThread() }
+                            Button("Open Messages") { engine.notifier.openSelfThread() }.buttonStyle(.glassCapsule)
                         } label: {
                             Label("Send yourself one message first, any text. Spamurai writes to that conversation.", systemImage: "arrow.turn.down.right").foregroundStyle(.orange)
                         }
+                        .transition(.glassPart)
                     }
                 }
                 if settings.notifyKind != "none" {
                     LabeledContent(engine.testOutcome.isEmpty ? testResult : engine.testOutcome) {
-                        Button("Send a Test Question") {
+                        Button {
+                            guard testState == .idle else { return }
                             engine.testOutcome = ""
-                            Task { testResult = await engine.sendTestQuestion() }
-                        }.disabled(settings.notifyKind == "imessage" && !hasThread)
+                            testState = .doing
+                            Task {
+                                testResult = await engine.sendTestQuestion()
+                                guard testResult.hasPrefix("Sent") else { testState = .idle; return }
+                                testState = .done
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                testState = .idle
+                            }
+                        } label: {
+                            ActionLabel(state: testState, idle: "Send a Test Question", doing: "Sending…", done: "Sent")
+                        }
+                        .buttonStyle(.glassCapsule(testState == .done ? .green : brand))
+                        .allowsHitTesting(testState == .idle)
+                        .disabled(testState == .idle && settings.notifyKind == "imessage" && !hasThread)
                     }
+                    .transition(.glassPart)
                 }
             } header: { head("Asking you", "message.fill", .green) } footer: {
                 Text(settings.notifyKind == "imessage"
@@ -495,7 +559,7 @@ struct SetupView: View {
 
             Section {
                 LabeledContent {
-                    if engine.access != "ok" { Button("Open Full Disk Access") { openFullDiskAccess() } }
+                    if engine.access != "ok" { Button("Open Full Disk Access") { openFullDiskAccess() }.buttonStyle(.glassCapsule(.red, prominent: true)) }
                 } label: {
                     Label(engine.access == "ok" ? "Spamurai can read your calls" : "No access to your calls yet",
                           systemImage: engine.access == "ok" ? "checkmark.circle.fill" : "lock.circle.fill")
@@ -514,6 +578,9 @@ struct SetupView: View {
             }
         }
         .formStyle(.grouped)
+        .animation(LiquidGlass.travel, value: settings.autoFile)
+        .animation(LiquidGlass.travel, value: settings.notifyKind)
+        .animation(LiquidGlass.travel, value: hasThread)
         .navigationTitle("Setup")
         .onAppear { hasThread = engine.notifier.selfThread() != nil }
         .task {
